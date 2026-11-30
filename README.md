@@ -207,7 +207,7 @@ pytest
 - Avoids misinterpreting titles and dates as sentence endings.
 - Merges segments that do not have punctuation with the following segments.
 - Customisable segment splitting: Splits segments longer than specified number of characters at the next comma (default = 120 characters).
-- Configurable pause markers: Inserts `<pN>` pause tags in speaker-aware exports when word-level gaps exceed `pause_marker_threshold` (default 2s).
+- Configurable pause markers: Inserts `<pN>` pause tags in speaker-aware exports when word-level gaps exceed `pause_marker_threshold` (default 2s), right after the word that precedes the pause (Oral-History.Digital convention, e.g. `Ich war <p3> bei …`). If that position is uncertain, the tag goes to the end of the segment.
 - Changes the lowercase letter of the first word of the segment to an uppercase letter (only in cases where the previous segment ends without a comma).
 - Enables word lists for names, special terms or filler words (initial prompt).
 - Embeds the code into an automated input/output folder workflow.

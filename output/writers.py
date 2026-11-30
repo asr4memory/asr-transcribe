@@ -6,6 +6,7 @@ from collections import OrderedDict
 from decimal import Decimal, ROUND_HALF_UP
 import csv
 import json
+import re
 from pathlib import Path
 from unicodedata import normalize
 
@@ -165,23 +166,24 @@ def _format_pause_marker_tag_floor(seconds: float) -> str:
     return f"<p{whole}>"
 
 
-def _collect_pause_markers_per_segment(
+def _collect_pauses_per_segment(
     segments: list,
     word_segments: list | None,
     gap_threshold: float = PAUSE_MARKER_THRESHOLD,
-    marker_formatter=_format_pause_marker,
-) -> list[list[str]]:
+) -> list[list[tuple[float, dict]]]:
     """
-    Collect pause markers per segment based on word-level gaps without rebuilding text.
-    Pauses (>= gap_threshold) are attached to the segment that precedes the gap.
+    Collect pauses per segment based on word-level gaps.
+    Pauses (>= gap_threshold) are attached to the segment that precedes the gap,
+    as (gap_seconds, anchor_word) where anchor_word is the last word before the gap.
     """
     if not word_segments:
         return [[] for _ in segments]
 
-    markers_per_segment: list[list[str]] = [[] for _ in segments]
+    pauses_per_segment: list[list[tuple[float, dict]]] = [[] for _ in segments]
     seg_idx = 0
     last_word_end = None
     last_seg_idx = None
+    last_word = None
 
     for word_seg in word_segments:
         w_start = word_seg.get("start")
@@ -208,12 +210,94 @@ def _collect_pause_markers_per_segment(
         if last_word_end is not None:
             gap = w_start - last_word_end
         if gap is not None and gap >= gap_threshold and last_seg_idx is not None:
-            markers_per_segment[last_seg_idx].append(marker_formatter(gap))
+            pauses_per_segment[last_seg_idx].append((gap, last_word))
 
         last_word_end = w_end if w_end is not None else last_word_end
         last_seg_idx = seg_idx
+        last_word = word_seg
 
-    return markers_per_segment
+    return pauses_per_segment
+
+
+def _normalize_token(token: str) -> str:
+    """Casefold and keep only letters and digits, to compare text tokens with words."""
+    return "".join(char for char in token.casefold() if char.isalnum())
+
+
+def _insert_pause_markers(
+    text: str, seg_words: list | None, pauses: list, marker_formatter
+) -> str:
+    """
+    Insert pause markers into a segment's text right after the word that
+    precedes each pause, e.g. "Ich war damals <p3> in Berlin." This is where
+    the Oral-History.Digital transcription conventions place <pN> markers.
+
+    The text is never rebuilt; markers are only inserted at character positions.
+    A marker falls back to the end of the segment text (the behaviour before
+    word-level placement existed) whenever its position is not certain:
+    - the whitespace tokens of the text do not match the segment's words
+      one-to-one (compared case-insensitively, letters and digits only), e.g.
+      after split_long_sentences() split "3,5" at its decimal comma, or
+    - the anchor word does not occur exactly once among the segment's words,
+      matched by (word, start, end).
+    A pause after the segment's last word also goes to the end of the text,
+    which is its correct position.
+    """
+    if not pauses:
+        return text
+
+    tokens = list(re.finditer(r"\S+", text))
+    words = seg_words or []
+    tokens_match_words = len(tokens) == len(words) and all(
+        _normalize_token(token.group()) == _normalize_token(word.get("word", ""))
+        for token, word in zip(tokens, words)
+    )
+
+    inline_markers: list[tuple[int, str]] = []  # (character position, marker)
+    end_markers: list[str] = []
+    for gap, anchor in pauses:
+        marker = marker_formatter(gap)
+        anchor_key = (anchor.get("word"), anchor.get("start"), anchor.get("end"))
+        matches = [
+            idx
+            for idx, word in enumerate(words)
+            if (word.get("word"), word.get("start"), word.get("end")) == anchor_key
+        ]
+        if tokens_match_words and len(matches) == 1 and matches[0] < len(words) - 1:
+            inline_markers.append((tokens[matches[0]].end(), marker))
+        else:
+            end_markers.append(marker)
+
+    # Insert from right to left so earlier character positions stay valid.
+    for position, marker in sorted(inline_markers, reverse=True):
+        text = f"{text[:position]} {marker}{text[position:]}"
+    if end_markers:
+        text = f"{text} {' '.join(end_markers)}"
+    return text.strip()
+
+
+def _segment_texts_with_pause_markers(
+    segments: list,
+    word_segments: list | None,
+    marker_formatter=_format_pause_marker,
+    gap_threshold: float = PAUSE_MARKER_THRESHOLD,
+) -> list[str]:
+    """
+    Return each segment's text with its pause markers inserted.
+
+    Which pauses exist and which segment each belongs to is decided by
+    _collect_pauses_per_segment() alone; _insert_pause_markers() only decides
+    where inside that segment's text the marker goes. Removing the markers
+    therefore always gives back the unchanged segment text (up to leading and
+    trailing whitespace, which is stripped as before whenever a marker is added).
+    """
+    pauses = _collect_pauses_per_segment(segments, word_segments, gap_threshold)
+    return [
+        _insert_pause_markers(
+            seg["text"], seg.get("words"), seg_pauses, marker_formatter
+        )
+        for seg, seg_pauses in zip(segments, pauses)
+    ]
 
 
 def write_text_speaker_maxqda(
@@ -224,15 +308,13 @@ def write_text_speaker_maxqda(
     Uses truncated timestamps (h:mm:ss.x), omits headers, and appends a colon to speaker labels.
     """
     full_path = append_affix(path_without_ext, "_speaker_maxqda", ".txt")
-    pause_markers = _collect_pause_markers_per_segment(segments, word_segments)
+    texts = _segment_texts_with_pause_markers(segments, word_segments)
     with open(full_path, "w", encoding="utf-8") as txt_file:
         for idx, seg in enumerate(segments):
             timestamp = _format_maxqda_timestamp(seg["start"])
             speaker = seg.get("speaker", "")
             speaker_label = f"{speaker}:" if speaker else ""
-            text = seg["text"]
-            if pause_markers[idx]:
-                text = f"{text} {' '.join(pause_markers[idx])}".strip()
+            text = texts[idx]
             txt_file.write(f"{timestamp}\t{speaker_label}\t{text}\n")
 
 
@@ -242,11 +324,11 @@ def write_text_speaker_segment_maxqda(
     """
     Write MAXQDA-ready text with timestamps only when the speaker changes.
     Consecutive segments from the same speaker are merged into one line.
-    Inserts pause markers (>=2s) based on word-level timing, attached to the
-    preceding segment text.
+    Inserts pause markers (>= pause_marker_threshold) based on word-level timing,
+    at the word position of the pause.
     """
     full_path = append_affix(path_without_ext, "_speaker_segment_maxqda", ".txt")
-    pause_markers = _collect_pause_markers_per_segment(segments, word_segments)
+    texts = _segment_texts_with_pause_markers(segments, word_segments)
     with open(full_path, "w", encoding="utf-8") as txt_file:
         last_speaker = ""
         block_start = None
@@ -264,9 +346,7 @@ def write_text_speaker_segment_maxqda(
         for idx, seg in enumerate(segments):
             raw_speaker = seg.get("speaker", "")
             speaker = raw_speaker if raw_speaker else last_speaker
-            text = seg["text"]
-            if pause_markers[idx]:
-                text = f"{text} {' '.join(pause_markers[idx])}".strip()
+            text = texts[idx]
 
             if block_start is None:
                 block_start = seg["start"]
@@ -293,13 +373,11 @@ def write_text_maxqda(
     Each line contains the truncated timestamp and transcript text.
     """
     full_path = append_affix(path_without_ext, "_maxqda", ".txt")
-    pause_markers = _collect_pause_markers_per_segment(segments, word_segments)
+    texts = _segment_texts_with_pause_markers(segments, word_segments)
     with open(full_path, "w", encoding="utf-8") as txt_file:
         for idx, seg in enumerate(segments):
             timestamp = _format_maxqda_timestamp(seg["start"])
-            text = seg["text"]
-            if pause_markers[idx]:
-                text = f"{text} {' '.join(pause_markers[idx])}".strip()
+            text = texts[idx]
             txt_file.write(f"{timestamp}\t{text}\n")
 
 
@@ -466,9 +544,9 @@ def write_csv(
 
     full_path = append_suffix(path_without_ext, ".csv")
 
-    pause_markers = None
+    texts = None
     if include_pause_markers and speaker_column and word_segments:
-        pause_markers = _collect_pause_markers_per_segment(
+        texts = _segment_texts_with_pause_markers(
             segments,
             word_segments,
             marker_formatter=pause_formatter,
@@ -482,9 +560,7 @@ def write_csv(
 
         for idx, seg in enumerate(segments):
             _, timecode = format_timestamp(seg["start"])
-            text = seg["text"]
-            if include_pause_markers and pause_markers and pause_markers[idx]:
-                text = f"{text} {' '.join(pause_markers[idx])}".strip()
+            text = texts[idx] if texts is not None else seg["text"]
 
             if speaker_column:
                 row = {

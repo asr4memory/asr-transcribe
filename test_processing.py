@@ -1,6 +1,7 @@
 import copy
 import json
 import pytest
+import re
 import zipfile
 from datetime import datetime
 from types import SimpleNamespace
@@ -556,6 +557,181 @@ def test_write_rtf_timestamps_contains_speakers_and_timestamps(tmp_path):
     assert content.count("SPK_B:") == 1
     assert "[00:00:00.000 --> 00:00:01.000]" in content
     assert "\\u252?" in content
+
+
+# Pause markers: placed right after the word that precedes the pause
+# (Oral-History.Digital convention: "Ich war <p3> bei Maria Mustermann").
+
+
+def _timed_segment(text, start, gaps_after=None, speaker="SPK_A"):
+    """
+    Build a processed segment whose words are the whitespace tokens of text,
+    each 0.5 s long. gaps_after maps a word index to the silence after that word.
+    """
+    gaps_after = gaps_after or {}
+    words, t = [], start
+    for idx, token in enumerate(text.split()):
+        words.append({"word": token, "start": t, "end": t + 0.5})
+        t = words[-1]["end"] + gaps_after.get(idx, 0.0)
+    return {
+        "start": start,
+        "end": words[-1]["end"],
+        "text": text,
+        "speaker": speaker,
+        "words": words,
+    }
+
+
+def _raw_word_segments(segments):
+    # Copies: the writers get WhisperX's raw word list, not the segments' objects.
+    return [dict(word) for seg in segments for word in seg["words"]]
+
+
+def _texts_with_pauses(segments, word_segments=None, formatter=None):
+    return writers_module._segment_texts_with_pause_markers(
+        segments,
+        _raw_word_segments(segments) if word_segments is None else word_segments,
+        marker_formatter=formatter or writers_module._format_pause_marker_tag_floor,
+        gap_threshold=2.0,
+    )
+
+
+def _strip_pause_markers(text):
+    return " ".join(re.sub(r"<p\d+>|\[Pause [^\]]*\]", " ", text).split())
+
+
+def test_pause_marker_inside_segment_is_placed_after_preceding_word():
+    seg = _timed_segment("Ich war damals in Berlin.", 0.0, {2: 3.5})
+
+    assert _texts_with_pauses([seg]) == ["Ich war damals <p3> in Berlin."]
+
+
+def test_pause_marker_between_segments_stays_at_end_of_preceding_segment():
+    first = _timed_segment("Ich war damals in Berlin.", 0.0)
+    second = _timed_segment("Ja.", first["end"] + 4.5)
+
+    assert _texts_with_pauses([first, second]) == [
+        "Ich war damals in Berlin. <p4>",
+        "Ja.",
+    ]
+
+
+def test_two_pause_markers_in_one_segment_keep_their_order():
+    seg = _timed_segment("Ich war damals in Berlin.", 0.0, {0: 2.5, 2: 3.5})
+
+    texts = _texts_with_pauses([seg], formatter=writers_module._format_pause_marker)
+
+    assert texts == ["Ich [Pause 2,5 s] war damals [Pause 3,5 s] in Berlin."]
+
+
+def test_pause_marker_placed_after_uppercase_sentences():
+    first = _timed_segment("Er sagte.", 0.0)
+    second = _timed_segment("und dann ging er.", 2.0, {1: 3.0})
+    segments = [first, second]
+    uppercase_sentences(segments)
+    assert second["text"].startswith("Und") and second["words"][0]["word"] == "und"
+
+    assert _texts_with_pauses(segments)[1] == "Und dann <p3> ging er."
+
+
+def test_pause_marker_falls_back_to_segment_end_when_words_are_shifted():
+    # Shape produced by split_long_sentences() after it split "3,5" at its
+    # decimal comma: same number of tokens and words, but shifted by one.
+    # Counting alone would put the marker after "Millionen" instead of "Menschen".
+    seg = _timed_segment("Millionen Menschen in der Stadt, und", 0.0, {1: 3.5})
+    seg["text"] = "5 Millionen Menschen in der Stadt,"
+
+    assert _texts_with_pauses([seg]) == ["5 Millionen Menschen in der Stadt, <p3>"]
+
+
+def test_pause_marker_falls_back_to_segment_end_after_decimal_comma_split():
+    # End-to-end through split_long_sentences(): whatever makes the position
+    # uncertain there (shifted words, or an anchor that the interpolated split
+    # time assigns to the neighbouring segment), the marker must not go inline.
+    text = (
+        "Wir hatten damals 3,5 Millionen Menschen in der Stadt und dann kam der Winter."
+    )
+    seg = _timed_segment(text, 0.0, {5: 3.5})
+    raw_words = _raw_word_segments([seg])
+    segments = list(
+        split_long_sentences(
+            [seg],
+            use_speaker_diarization=True,
+            max_sentence_length=text.index("3,5"),
+        )
+    )
+    assert len(segments) == 2
+
+    texts = _texts_with_pauses(segments, raw_words)
+
+    assert sum(t.count("<p3>") for t in texts) == 1
+    assert all(t.endswith("<p3>") for t in texts if "<p3>" in t)
+    assert [_strip_pause_markers(t) for t in texts] == [s["text"] for s in segments]
+
+
+def test_pause_marker_falls_back_to_segment_end_without_word_list():
+    seg = _timed_segment("Ich war damals in Berlin.", 0.0, {2: 3.5})
+    raw_words = _raw_word_segments([seg])
+    del seg["words"]  # e.g. a segment loaded from an older JSON export
+
+    assert _texts_with_pauses([seg], raw_words) == ["Ich war damals in Berlin. <p3>"]
+
+
+def test_segment_text_is_unchanged_without_pauses():
+    seg = _timed_segment("Ich  war damals ", 0.0)
+
+    assert _texts_with_pauses([seg]) == ["Ich  war damals "]
+
+
+def test_pause_markers_only_move_within_their_segment():
+    segments = [
+        _timed_segment("Ich war damals in Berlin.", 0.0, {2: 3.5}),
+        _timed_segment("Das war schön.", 10.0, {2: 2.5}),
+        _timed_segment("Ja.", 15.0),
+    ]
+    pauses = writers_module._collect_pauses_per_segment(
+        segments, _raw_word_segments(segments), gap_threshold=2.0
+    )
+
+    texts = _texts_with_pauses(segments)
+
+    for seg, seg_pauses, text in zip(segments, pauses, texts):
+        assert _strip_pause_markers(text) == seg["text"]
+        assert len(re.findall(r"<p\d+>", text)) == len(seg_pauses)
+
+
+def test_write_csv_speaker_places_pause_marker_inline(tmp_path, monkeypatch):
+    # Pin the threshold so the result does not depend on the local config.toml.
+    texts_with_pauses = writers_module._segment_texts_with_pause_markers
+    monkeypatch.setattr(
+        writers_module,
+        "_segment_texts_with_pause_markers",
+        lambda *args, **kwargs: texts_with_pauses(*args, **kwargs, gap_threshold=2.0),
+    )
+    segments = [_timed_segment("Ich war damals in Berlin.", 0.0, {2: 3.5})]
+    word_segments = _raw_word_segments(segments)
+    base_path = tmp_path / "sample.v1"
+
+    for affix, include_pause_markers in (
+        ("_speaker", True),
+        ("_speaker_nopause", False),
+    ):
+        writers_module.write_csv(
+            append_affix(base_path, affix),
+            segments,
+            delimiter="\t",
+            speaker_column=True,
+            write_header=True,
+            word_segments=word_segments,
+            include_pause_markers=include_pause_markers,
+        )
+
+    speaker_csv = (tmp_path / "sample.v1_speaker.csv").read_text(encoding="utf-8")
+    nopause_csv = (tmp_path / "sample.v1_speaker_nopause.csv").read_text(
+        encoding="utf-8"
+    )
+    assert "\tSPK_A\tIch war damals <p3> in Berlin.\n" in speaker_csv
+    assert "\tSPK_A\tIch war damals in Berlin.\n" in nopause_csv
 
 
 def test_duplicate_speaker_csvs_preserves_multiple_dots(tmp_path):
