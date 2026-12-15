@@ -44,6 +44,13 @@ direnv allow # direnv needs to be installed and set up.
 sh ./help/patch_lightning_fabric.sh
 ```
 
+#### 4.3. NLTK refuses to read `~/nltk_data` ("writable by, or owned by, another account")
+Since nltk 3.10, NLTK only loads data that no other account can write to. With a umask of `0002`, `~/nltk_data` is group-writable, so the WhisperX alignment fails with `Resource 'punkt_tab' not found`. Remove the write bits and download the package again:
+```shell
+chmod -R go-w ~/nltk_data
+uv run python -m nltk.downloader -f -d ~/nltk_data punkt_tab
+```
+
 ### 5. Create the configuration file.
 
 ```shell
