@@ -30,7 +30,7 @@ CMAKE_ARGS="-DGGML_CUDA=on" uv sync --reinstall-package llama-cpp-python
 
 ### 4. Usefull shell scripts for troubleshooting
 
-#### 4.1. ["missing libcudnn_ops_infer.so.8_fix" bug](/help/missing_libcudnn_ops_infer.so.8_fix.md)
+#### 4.1. ["missing libcudnn_ops_infer.so.8_fix" bug](/help/missing_libcudnn_ops_infer.so.8_fix.md) (not needed anymore with ctranslate2 4.9.3)
 
 ```shell
 sh ./help/setup_cudnn.sh

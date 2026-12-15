@@ -48,5 +48,5 @@ python your_script.py
 ## Notes
 
 - Symbolic links must be recreated after every `uv sync` or `uv pip install`
-- `ctranslate2==4.5.0` is already configured in [pyproject.toml](pyproject.toml:9)
+- Only needed for `ctranslate2==4.5.0`: it bundles its own cuDNN 9.1 and then looks for `libcudnn_*.so.9.1`. `ctranslate2==4.9.3` does not link cuDNN at all, so WhisperX runs without these links and without the `LD_LIBRARY_PATH` export.
 - For Python versions ≠ 3.12, adjust paths in scripts accordingly
