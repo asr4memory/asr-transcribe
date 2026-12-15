@@ -2,7 +2,7 @@
 
 [![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
 
-## 1. Native installation and usage (for CUDA)
+## Installation and usage (for CUDA)
 
 ### Requirements
 
@@ -11,7 +11,6 @@
 - [ffmpeg](https://www.ffmpeg.org/)
 - [Cairo](https://www.cairographics.org/) (Legacy. Probably not needed anymore)
 - If CUDA is available (depending on you GPU): [CUDA Toolkit](https://developer.nvidia.com/cuda-downloads)
-- [direnv](https://direnv.net/docs/installation.html) --> You need this to fix the "missing libcudnn_ops_infer.so.8_fix" bug, [see details](/help/missing_libcudnn_ops_infer.so.8_fix.md)
 
 
 ### 1. Clone repository
@@ -23,28 +22,14 @@ uv sync
 ```
 
 ### 3. You need to reinstall llama-cpp-python with CUDA support
-The default PyPI wheel is CPU-only. Rebuild from source with CUDA enabled:
+The default PyPI wheel is CPU-only. Rebuild from source with CUDA enabled (`nvcc` from the CUDA Toolkit must be on your `PATH`):
 ```shell
 CMAKE_ARGS="-DGGML_CUDA=on" uv sync --reinstall-package llama-cpp-python
 ```
 
-### 4. Usefull shell scripts for troubleshooting
+### 4. Troubleshooting
 
-#### 4.1. ["missing libcudnn_ops_infer.so.8_fix" bug](/help/missing_libcudnn_ops_infer.so.8_fix.md) (not needed anymore with ctranslate2 4.9.3)
-
-```shell
-sh ./help/setup_cudnn.sh
-```
-```shell
-direnv allow # direnv needs to be installed and set up.
-```
-
-#### 4.2. "Weights_only" bug (fix probably not needed anymore if using WhisperX =< 3.8.5)
-```shell
-sh ./help/patch_lightning_fabric.sh
-```
-
-#### 4.3. NLTK refuses to read `~/nltk_data` ("writable by, or owned by, another account")
+#### 4.1. NLTK refuses to read `~/nltk_data` ("writable by, or owned by, another account")
 Since nltk 3.10, NLTK only loads data that no other account can write to. With a umask of `0002`, `~/nltk_data` is group-writable, so the WhisperX alignment fails with `Resource 'punkt_tab' not found`. Remove the write bits and download the package again:
 ```shell
 chmod -R go-w ~/nltk_data
@@ -63,49 +48,6 @@ Run the workflow script.
 
 ```shell
 uv run asr_workflow.py
-```
-
-## 2. Alternative: Docker installation (experimental)
-
-Note: Works only with Cuda 13.1 or higher on your system
-
-### Requirements
-
-- Docker, e.g. [Docker Desktop](https://docs.docker.com/desktop/)
-- [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html) 
-
-### 1. Clone repository
-
-### 2. Build Docker image
-
-```shell
-docker compose build
-```
-
-### 3. Set paths in config.toml 
-
-In the config.toml set the container paths for the input and output paths as well as the model paths
-
-```toml
-[system]
-input_path = "/app/data/_input"
-output_path = "/app/data/_output"
-```
-
-```toml
-[llm]
-model_path = "/app/models/your-model.gguf"
-```
-
-The container paths are mapped to actual paths as following:
-- "/app/data/_input" --> "./data/_input"
-- "/app/data/_output" --> "./data/_output"
-- "/app/models" --> ./models
-
-### 4. Run container for single transcription job
-
-```bash
-docker-compose run --rm asr-transcribe
 ```
 
 ## Configuration
