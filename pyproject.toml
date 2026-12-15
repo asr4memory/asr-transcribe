@@ -13,7 +13,7 @@ dependencies = [
     "pytest==8.3.3",
     "toml==0.10.2",
     "weasyprint==68.0",
-    "whisperx==3.8.5",
+    "whisperx==3.8.6",
     "xhtml2pdf==0.2.16",
 ]
 
