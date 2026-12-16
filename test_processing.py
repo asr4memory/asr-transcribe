@@ -1,4 +1,5 @@
 import copy
+import csv
 import json
 import pytest
 import re
@@ -732,6 +733,93 @@ def test_write_csv_speaker_places_pause_marker_inline(tmp_path, monkeypatch):
     )
     assert "\tSPK_A\tIch war damals <p3> in Berlin.\n" in speaker_csv
     assert "\tSPK_A\tIch war damals in Berlin.\n" in nopause_csv
+
+
+# QualCoder export: one line per segment, "[SPEAKER] #hh:mm:ss.mmm# text".
+
+# QualCoder's own patterns (github.com/ccbogel/QualCoder, master bd6220f): the
+# timestamp with milliseconds from view_av.py, code_av.py and refi.py, and the
+# "[Name]" speaker identifier from speakers.identifier_regex("bracket").
+# "Mark speakers" applies the latter to the raw line unless "Filter time
+# stamps" is ticked, which is off by default.
+QUALCODER_TIMESTAMP = re.compile(r"#[0-9][0-9]:[0-9][0-9]:[0-9][0-9]\.[0-9]{1,3}#")
+QUALCODER_SPEAKER = re.compile(r"^\s*\[([^\]\r\n]{1,63})\]\s*")
+
+
+def _write_qualcoder(tmp_path, monkeypatch, segments):
+    """
+    Write sample.v1_qualcoder.txt and return its text. Pins the pause threshold
+    to 2.0 s for the rest of the test, so that it does not depend on the local
+    config.toml.
+    """
+    texts_with_pauses = writers_module._segment_texts_with_pause_markers
+    monkeypatch.setattr(
+        writers_module,
+        "_segment_texts_with_pause_markers",
+        lambda *args, **kwargs: texts_with_pauses(*args, **kwargs, gap_threshold=2.0),
+    )
+    writers_module.write_text_speaker_qualcoder(
+        tmp_path / "sample.v1", segments, _raw_word_segments(segments)
+    )
+    return (tmp_path / "sample.v1_qualcoder.txt").read_text(encoding="utf-8")
+
+
+def test_write_qualcoder_puts_speaker_timestamp_and_text_in_one_line(
+    tmp_path, monkeypatch
+):
+    segments = [
+        _timed_segment("Ich war damals in Berlin.", 1.25, {2: 3.5}),
+        _timed_segment("Und wie ging es weiter?", 8.0, speaker="SPK_B"),
+    ]
+
+    assert _write_qualcoder(tmp_path, monkeypatch, segments) == (
+        "[SPK_A] #00:00:01.250# Ich war damals <p3> in Berlin.\n"
+        "[SPK_B] #00:00:08.000# Und wie ging es weiter?\n"
+    )
+
+
+def test_write_qualcoder_without_speaker_writes_no_label(tmp_path, monkeypatch):
+    segment = _timed_segment("Ohne Diarisierung.", 0.5)
+    del segment["speaker"]
+
+    assert (
+        _write_qualcoder(tmp_path, monkeypatch, [segment])
+        == "#00:00:00.500# Ohne Diarisierung.\n"
+    )
+
+
+def test_qualcoder_lines_carry_the_speaker_csv_rows(tmp_path, monkeypatch):
+    segments = [
+        _timed_segment("Ich war damals in Berlin.", 1.25, {2: 3.5}),
+        _timed_segment('Er sagte "ja".', 8.0, speaker="SPK_B"),
+    ]
+    qualcoder = _write_qualcoder(tmp_path, monkeypatch, segments)
+    writers_module.write_csv(
+        tmp_path / "sample.v1_speaker",
+        segments,
+        delimiter="\t",
+        speaker_column=True,
+        write_header=True,
+        word_segments=_raw_word_segments(segments),
+    )
+
+    with open(tmp_path / "sample.v1_speaker.csv", encoding="utf-8", newline="") as f:
+        rows = list(csv.DictReader(f, delimiter="\t"))
+    assert qualcoder.splitlines() == [
+        f"[{row['SPEAKER']}] #{row['IN']}# {row['TRANSCRIPT']}" for row in rows
+    ]
+
+
+def test_qualcoder_finds_timestamp_and_speaker_in_every_line(write_outputs):
+    base_path = write_outputs()
+    text = append_affix(base_path, "_qualcoder", ".txt").read_text(encoding="utf-8")
+
+    found = []
+    for line in text.splitlines():
+        (timestamp,) = QUALCODER_TIMESTAMP.findall(line)
+        speaker = QUALCODER_SPEAKER.match(line)
+        found.append((speaker.group(1) if speaker else None, timestamp))
+    assert found == [("SPK_A", "#00:00:00.000#"), ("SPK_B", "#00:00:02.000#")]
 
 
 def test_duplicate_speaker_csvs_preserves_multiple_dots(tmp_path):

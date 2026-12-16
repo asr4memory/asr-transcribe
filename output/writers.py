@@ -381,6 +381,36 @@ def write_text_maxqda(
             txt_file.write(f"{timestamp}\t{text}\n")
 
 
+def write_text_speaker_qualcoder(
+    path_without_ext: Path, segments: list, word_segments: list | None = None
+):
+    """
+    Write a transcript to link with the audio/video file in QualCoder.
+
+    One line per segment: "[SPEAKER_00] #hh:mm:ss.mmm# text". A line holds the
+    same three values as the matching row of _speaker.csv (IN, SPEAKER and
+    TRANSCRIPT with <pN> pause markers), so a corrected transcript converts
+    back to the Oral-History.Digital CSV line by line.
+
+    - #hh:mm:ss.mmm# is the QualCoder timestamp that keeps the milliseconds.
+      QualCoder finds it anywhere in a line.
+    - [SPEAKER_00] is QualCoder's "[Name]" speaker identifier. It has to start
+      the line: "Mark speakers" only finds it there, unless "Filter time
+      stamps" is ticked, which is off by default. Segments without a speaker
+      (diarization off) get no label.
+    """
+    full_path = append_affix(path_without_ext, "_qualcoder", ".txt")
+    texts = _segment_texts_with_pause_markers(
+        segments, word_segments, marker_formatter=_format_pause_marker_tag_floor
+    )
+    with open(full_path, "w", encoding="utf-8") as txt_file:
+        for seg, text in zip(segments, texts):
+            _, timestamp = format_timestamp(seg["start"])
+            speaker = seg.get("speaker", "")
+            label = f"[{speaker}] " if speaker else ""
+            txt_file.write(f"{label}#{timestamp}# {text}\n")
+
+
 def write_rtf(path_without_ext: Path, segments: list):
     """
     Write the processed segments to an RTF file.
@@ -980,6 +1010,7 @@ def write_output_files(
     write_text_speaker_maxqda(base_path, segments, word_segments)
     write_text_speaker_segment_maxqda(base_path, segments, word_segments)
     write_text_maxqda(base_path, segments, word_segments)
+    write_text_speaker_qualcoder(base_path, segments, word_segments)
     write_rtf(base_path, segments)
     write_rtf_speaker(base_path, segments)
     write_rtf_timestamps(base_path, segments)

@@ -118,7 +118,7 @@ The `config.toml` file is used to configure the application. You can copy the `c
 - **`translation_enabled` / `translation_target_language`**: Toggle Whisper’s translate task and pick the output language (defaults to English). Keep this disabled for pure transcription.
 - **`translation_model`**: When translation is enabled and the configured `model` is not multilingual (e.g., the turbo variants), this fallback model is loaded automatically. By default the workflow uses `large-v3`, which yields the best translation quality.
 - **`use_speaker_diarization`**, **`min_speakers`**, **`max_speakers`**: Control diarization; when enabled you must supply **`hf_token`** so WhisperX can download the diarization model from Hugging Face.
-- **`pause_marker_threshold`**: Minimum gap in seconds before inserting pause markers into speaker-aware exports (e.g., `_speaker.csv`, MAXQDA variants); defaults to 2.0s.
+- **`pause_marker_threshold`**: Minimum gap in seconds before inserting pause markers into speaker-aware exports (e.g., `_speaker.csv`, `_qualcoder.txt`, MAXQDA variants); defaults to 2.0s.
 - **`use_initial_prompt`**, **`initial_prompt`**, **`max_sentence_length`**: Fine-tune segmentation and prompt injection.
 - **`no_repeat_ngram_size`** / **`repetition_penalty`**: Anti-hallucination guards against repetition loops ("äh äh äh…"), applied only to external/fine-tuned models loaded by a filesystem path (ignored for built-in names like `large-v3`). `no_repeat_ngram_size` is the primary guard and **defaults to `10` (on for external models)**: a hard cap that breaks runaway loops while leaving genuine speech untouched and not garbling repeated compounds. `repetition_penalty` is an optional soft penalty, **off by default (`1.0`)** — being an always-on global bias it also suppresses genuine repeated interjections (`äh`/`ähm`), so prefer `no_repeat_ngram_size`. Set `0` / `1.0` to disable.
 
@@ -187,7 +187,7 @@ The output is a VTT file with chapter markers (H1/H2/H3 levels) that can be used
 
 For every processed file a timestamped bag directory is created under the configured output path. Each bag contains:
 
-- `data/transcripts/`: All transcript formats (TXT, RTF, CSV, VTT, SRT, JSON, ODT, PDF/A, etc.), including speaker CSVs with pause markers and a `_speaker_nopause.csv` variant without pause markers.
+- `data/transcripts/`: All transcript formats (TXT, RTF, CSV, VTT, SRT, JSON, ODT, PDF/A, etc.), including speaker CSVs with pause markers, a `_speaker_nopause.csv` variant without pause markers, and `_qualcoder.txt` for linking the transcript to the recording in QualCoder (one line per segment: `[SPEAKER_00] #hh:mm:ss.mmm# text`).
 - `data/translations/`: Mirrors the transcript formats but contains the translated text when translation is enabled.
 - `data/content_extraction/`: Language-specific summaries (`_summary_de.txt`, `_summary_en.txt`), tables of contents (`_toc_de.vtt`, `_toc_en.vtt`) and the raw `_llm_output.json`. Summaries and tables of contents carry an AI transparency notice; see `[compliance]`.
 - `data/ohd_import/`: Copies of the speaker CSV exports (with and without pause markers) for downstream ingestion.
