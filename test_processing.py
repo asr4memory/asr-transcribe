@@ -1,10 +1,10 @@
 import copy
 import json
 import pytest
-import re
 import zipfile
 from datetime import datetime
 from types import SimpleNamespace
+from xml.etree import ElementTree
 from output.post_processing import (
     sentence_is_incomplete,
     uppercase_sentences,
@@ -18,9 +18,10 @@ from utils.utilities import (
     copy_documentation_files,
     create_output_files_directory_path,
     append_affix,
+    format_timestamp,
     duplicate_speaker_csvs_to_ohd_import,
 )
-from output.writers import write_summary, write_text, write_text_speaker
+from output.writers import write_summary
 from output import writers as writers_module
 from output import disclosure
 from config.default_config import CONST_DEFAULT_CONFIG
@@ -66,6 +67,45 @@ def test_uppercase_sentences():
 
     uppercase_sentences(segments)
     assert expected == segments
+
+
+def test_uppercase_sentences_uppercases_first_word_too():
+    words = [
+        {"word": "und", "start": 1.0, "end": 1.2},
+        {"word": "dann.", "start": 1.3, "end": 1.5},
+    ]
+    shared_words = words
+    shared_first_word = words[0]
+    segments = [
+        {"text": "Er sagte.", "start": 0.0, "end": 0.5, "words": []},
+        {"text": "und dann.", "start": 1.0, "end": 1.5, "words": words},
+    ]
+
+    uppercase_sentences(segments)
+
+    assert segments[1]["text"] == "Und dann."
+    assert [w["word"] for w in segments[1]["words"]] == ["Und", "dann."]
+    assert segments[1]["words"][0]["start"] == 1.0
+    # The unprocessed WhisperX result shares the word list and its dicts.
+    assert shared_words is words and [w["word"] for w in words] == ["und", "dann."]
+    assert shared_first_word["word"] == "und"
+
+
+def test_uppercase_sentences_leaves_mismatching_first_word_alone():
+    segments = [
+        {"text": "Er sagte.", "start": 0.0, "end": 0.5},
+        {
+            "text": "und dann.",
+            "start": 1.0,
+            "end": 1.5,
+            "words": [{"word": "\"und", "start": 1.0, "end": 1.2}],
+        },
+    ]
+
+    uppercase_sentences(segments)
+
+    assert segments[1]["text"] == "Und dann."
+    assert segments[1]["words"][0]["word"] == "\"und"
 
 
 def test_split_sentences():
@@ -169,165 +209,17 @@ def test_split_long_sentences_no_comma_no_split():
     assert result == [segment]
 
 
-def test_prepare_segments_for_template_without_timestamps():
-    segments = [
-        {"text": "Hallo", "speaker": "SPEAKER_01", "start": 0.0, "end": 1.0},
-        {"text": "Welt", "speaker": "SPEAKER_01", "start": 1.0, "end": 2.0},
-        {"text": "Test", "speaker": "SPEAKER_02", "start": 2.0, "end": 3.0},
-        {"text": "Leer", "speaker": "", "start": 3.0, "end": 4.0},
-    ]
-
-    prepared = writers_module.prepare_segments_for_template(
-        segments, include_timestamps=False
+def test_split_long_sentences_does_not_split_at_a_final_comma():
+    # The last text of a transcript can end with a comma. Splitting there
+    # would leave an empty segment behind it.
+    segment = {"text": "A" * 60 + ",", "start": 0.0, "end": 10.0, "words": []}
+    result = list(
+        split_long_sentences(
+            [segment], use_speaker_diarization=False, max_sentence_length=50
+        )
     )
 
-    assert prepared[0] == {"text": "Hallo", "speaker": "SPEAKER_01"}
-    assert prepared[1] == {"text": "Welt"}
-    assert prepared[2] == {"text": "Test", "speaker": "SPEAKER_02"}
-    assert prepared[3] == {"text": "Leer"}
-    assert all("timestamp" not in item for item in prepared)
-
-
-def test_prepare_segments_for_template_with_timestamps_and_missing_bounds():
-    segments = [
-        {"text": "Alpha", "speaker": "SPEAKER_01", "start": 0.0, "end": 1.0},
-        {"text": "Beta", "speaker": "SPEAKER_01", "start": 1.0},  # missing end
-        {"text": "Gamma", "speaker": "SPEAKER_02", "start": 2.0, "end": 3.0},
-    ]
-
-    prepared = writers_module.prepare_segments_for_template(
-        segments, include_timestamps=True
-    )
-
-    assert prepared[0]["text"] == "Alpha"
-    assert prepared[0]["speaker"] == "SPEAKER_01"
-    assert "timestamp" in prepared[0]
-    assert "-->" in prepared[0]["timestamp"]
-
-    assert prepared[1]["text"] == "Beta"
-    assert "timestamp" not in prepared[1]
-    assert "speaker" not in prepared[1]
-
-    assert prepared[2]["text"] == "Gamma"
-    assert prepared[2]["speaker"] == "SPEAKER_02"
-    assert "timestamp" in prepared[2]
-
-
-def test_prepare_segments_for_template_resets_after_empty_speaker():
-    segments = [
-        {"text": "Alpha", "speaker": "SPEAKER_01", "start": 0.0, "end": 1.0},
-        {"text": "Pause", "speaker": "", "start": 1.0, "end": 2.0},
-        {"text": "Back", "speaker": "SPEAKER_01", "start": 2.0, "end": 3.0},
-    ]
-
-    prepared = writers_module.prepare_segments_for_template(
-        segments, include_timestamps=False
-    )
-
-    assert prepared[0]["speaker"] == "SPEAKER_01"
-    assert "speaker" not in prepared[1]
-    assert prepared[2]["speaker"] == "SPEAKER_01"
-
-
-def test_write_pdf_calls_central_helper(monkeypatch, tmp_path):
-    captured = {}
-
-    class DummyTemplate:
-        def render(self, **kwargs):
-            captured["render_kwargs"] = kwargs
-            return "<html><body>ok</body></html>"
-
-    def fake_get_template(_name):
-        return DummyTemplate()
-
-    def fake_pdf_helper(html_content, full_path, *, base_url):
-        captured["html_content"] = html_content
-        captured["full_path"] = full_path
-        captured["base_url"] = base_url
-
-    monkeypatch.setattr(writers_module.env, "get_template", fake_get_template)
-    monkeypatch.setattr(writers_module, "_write_pdfa_2a_from_html", fake_pdf_helper)
-
-    base_path = tmp_path / "beispiel"
-    segments = [{"text": "Hallo Welt", "speaker": "SPEAKER_01", "start": 0.0, "end": 1.0}]
-    writers_module.write_pdf(base_path, segments)
-
-    assert captured["full_path"] == tmp_path / "beispiel.pdf"
-    assert captured["html_content"].startswith("<html>")
-    assert captured["base_url"] == str(
-        writers_module.Path(writers_module.__file__).resolve().parent.parent
-    )
-    assert all(
-        "timestamp" not in segment
-        for segment in captured["render_kwargs"]["segments"]
-    )
-
-
-def test_write_pdf_timestamps_calls_central_helper(monkeypatch, tmp_path):
-    captured = {}
-
-    class DummyTemplate:
-        def render(self, **kwargs):
-            captured["render_kwargs"] = kwargs
-            return "<html><body>ok</body></html>"
-
-    def fake_get_template(_name):
-        return DummyTemplate()
-
-    def fake_pdf_helper(html_content, full_path, *, base_url):
-        captured["html_content"] = html_content
-        captured["full_path"] = full_path
-        captured["base_url"] = base_url
-
-    monkeypatch.setattr(writers_module.env, "get_template", fake_get_template)
-    monkeypatch.setattr(writers_module, "_write_pdfa_2a_from_html", fake_pdf_helper)
-
-    base_path = tmp_path / "beispiel"
-    segments = [
-        {"text": "Hallo Welt", "speaker": "SPEAKER_01", "start": 0.0, "end": 1.0},
-        {"text": "Noch ein Satz", "speaker": "SPEAKER_01", "start": 1.0, "end": 2.0},
-    ]
-    writers_module.write_pdf_timestamps(base_path, segments)
-
-    assert captured["full_path"] == tmp_path / "beispiel_timestamps.pdf"
-    rendered_segments = captured["render_kwargs"]["segments"]
-    assert all("timestamp" in segment for segment in rendered_segments)
-    assert rendered_segments[0]["text"] == "Hallo Welt"
-    assert rendered_segments[1]["text"] == "Noch ein Satz"
-
-
-def test_write_pdf_smoke_if_weasyprint_available(tmp_path):
-    pytest.importorskip("weasyprint")
-
-    base_path = tmp_path / "smoke_pdf"
-    segments = [{"text": "Kurzer Test", "speaker": "SPEAKER_01", "start": 0.0, "end": 1.0}]
-
-    try:
-        writers_module.write_pdf(base_path, segments)
-    except RuntimeError as exc:
-        pytest.skip(f"WeasyPrint runtime not available in test environment: {exc}")
-
-    pdf_path = tmp_path / "smoke_pdf.pdf"
-    assert pdf_path.exists()
-    assert pdf_path.stat().st_size > 0
-    assert pdf_path.read_bytes().startswith(b"%PDF-")
-
-
-def test_write_pdf_timestamps_smoke_if_weasyprint_available(tmp_path):
-    pytest.importorskip("weasyprint")
-
-    base_path = tmp_path / "smoke_pdf_ts"
-    segments = [{"text": "Kurzer Test", "speaker": "SPEAKER_01", "start": 0.0, "end": 1.0}]
-
-    try:
-        writers_module.write_pdf_timestamps(base_path, segments)
-    except RuntimeError as exc:
-        pytest.skip(f"WeasyPrint runtime not available in test environment: {exc}")
-
-    pdf_path = tmp_path / "smoke_pdf_ts_timestamps.pdf"
-    assert pdf_path.exists()
-    assert pdf_path.stat().st_size > 0
-    assert pdf_path.read_bytes().startswith(b"%PDF-")
+    assert result == [segment]
 
 
 # --- BagIt Tests ---
@@ -492,75 +384,7 @@ def test_write_summary_multiple_languages(tmp_path):
     assert "Summary EN" in en_file.read_text(encoding="utf-8")
 
 
-def test_write_text_preserves_multiple_dots(tmp_path):
-    base_path = tmp_path / "PART2.Pagenstecher.vorstellung_de"
-    segments = [{"text": "Hallo", "start": 0.0, "end": 1.0}]
-
-    write_text(base_path, segments)
-
-    assert (tmp_path / "PART2.Pagenstecher.vorstellung_de.txt").exists()
-
-
-def test_write_text_speaker_preserves_multiple_dots(tmp_path):
-    base_path = tmp_path / "PART2.Pagenstecher.vorstellung_de"
-    segments = [{"text": "Hallo", "start": 0.0, "end": 1.0, "speaker": "SPEAKER_00"}]
-
-    write_text_speaker(base_path, segments)
-
-    assert (tmp_path / "PART2.Pagenstecher.vorstellung_de_speaker.txt").exists()
-
-
-def test_write_rtf_contains_only_transcript_text(tmp_path):
-    base_path = tmp_path / "sample.v1.final"
-    segments = [{"text": "Hallo {Welt} ä", "start": 0.0, "end": 1.0, "speaker": "SPK_A"}]
-
-    writers_module.write_rtf(base_path, segments)
-
-    content = (tmp_path / "sample.v1.final.rtf").read_text(encoding="utf-8")
-    assert "SPK_A:" not in content
-    assert "-->" not in content
-    assert "\\{Welt\\}" in content
-    assert "\\u228?" in content
-
-
-def test_write_rtf_speaker_contains_speakers_without_timestamps(tmp_path):
-    base_path = tmp_path / "sample.v1.final"
-    segments = [
-        {"text": "Hallo", "start": 0.0, "end": 1.0, "speaker": "SPK_A"},
-        {"text": "Weiter", "start": 1.0, "end": 2.0, "speaker": "SPK_A"},
-        {"text": "Grüße", "start": 2.0, "end": 3.0, "speaker": "SPK_B"},
-    ]
-
-    writers_module.write_rtf_speaker(base_path, segments)
-
-    content = (tmp_path / "sample.v1.final_speaker.rtf").read_text(encoding="utf-8")
-    assert content.count("SPK_A:") == 1
-    assert content.count("SPK_B:") == 1
-    assert "-->" not in content
-    assert "Hallo Weiter\\par\n" in content
-    assert "Hallo\\par" not in content
-    assert "\\u252?" in content
-
-
-def test_write_rtf_timestamps_contains_speakers_and_timestamps(tmp_path):
-    base_path = tmp_path / "sample.v1.final"
-    segments = [
-        {"text": "Hallo", "start": 0.0, "end": 1.0, "speaker": "SPK_A"},
-        {"text": "Weiter", "start": 1.0, "end": 2.0, "speaker": "SPK_A"},
-        {"text": "Grüße", "start": 2.0, "end": 3.0, "speaker": "SPK_B"},
-    ]
-
-    writers_module.write_rtf_timestamps(base_path, segments)
-
-    content = (tmp_path / "sample.v1.final_timestamps.rtf").read_text(encoding="utf-8")
-    assert content.count("SPK_A:") == 1
-    assert content.count("SPK_B:") == 1
-    assert "[00:00:00.000 --> 00:00:01.000]" in content
-    assert "\\u252?" in content
-
-
-# Pause markers: placed right after the word that precedes the pause
-# (Oral-History.Digital convention: "Ich war <p3> bei Maria Mustermann").
+# Transcript exports written by staf
 
 
 def _timed_segment(text, start, gaps_after=None, speaker="SPK_A"):
@@ -582,156 +406,138 @@ def _timed_segment(text, start, gaps_after=None, speaker="SPK_A"):
     }
 
 
-def _raw_word_segments(segments):
-    # Copies: the writers get WhisperX's raw word list, not the segments' objects.
-    return [dict(word) for seg in segments for word in seg["words"]]
+def _write_staf_exports(base_path, segments):
+    transcript = writers_module.build_transcript(
+        segments, language="de", model="large-v3"
+    )
+    writers_module.write_staf_exports(base_path, transcript)
 
 
-def _texts_with_pauses(segments, word_segments=None, formatter=None):
-    return writers_module._segment_texts_with_pause_markers(
-        segments,
-        _raw_word_segments(segments) if word_segments is None else word_segments,
-        marker_formatter=formatter or writers_module._format_pause_marker_tag_floor,
-        gap_threshold=2.0,
+def test_staf_exports_write_every_format_and_preserve_multiple_dots(tmp_path):
+    pytest.importorskip("weasyprint")
+    name = "PART2.Pagenstecher.vorstellung_de"
+
+    _write_staf_exports(tmp_path / name, [_timed_segment("Hallo Welt.", 0.0)])
+
+    assert {path.name.removeprefix(name) for path in tmp_path.iterdir()} == {
+        ".json",
+        ".ods",
+        ".odt",
+        ".pdf",
+        ".rtf",
+        ".srt",
+        ".txt",
+        ".vtt",
+        "_maxqda.txt",
+        "_speaker.csv",
+        "_speaker.rtf",
+        "_speaker.txt",
+        "_speaker_maxqda.txt",
+        "_speaker_nopause.csv",
+        "_speaker_segment_maxqda.txt",
+        "_tab.txt",
+        "_timestamps.pdf",
+        "_timestamps.rtf",
+        "_word_segments.csv",
+        "_word_segments.vtt",
+    }
+    for suffix in (".pdf", "_timestamps.pdf"):
+        assert (tmp_path / f"{name}{suffix}").read_bytes().startswith(b"%PDF-")
+
+
+TEI = "{http://www.tei-c.org/ns/1.0}"
+XML_LANG = "{http://www.w3.org/XML/1998/namespace}lang"
+
+
+def _write_tei(tmp_path, summaries=None):
+    segments = [_timed_segment("Hallo Welt.", 0.0)]
+    writers_module.write_tei_xml(
+        tmp_path / "sample.v1",
+        writers_module.build_transcript(segments, language="en", model="large-v3"),
+        media_filename="sample.v1.mp3",
+        audio_length=61.6,
+        summaries=summaries,
+    )
+    return ElementTree.parse(tmp_path / "sample.v1.tei.xml").getroot()
+
+
+def test_tei_describes_language_and_recording(tmp_path):
+    root = _write_tei(tmp_path)
+
+    recording = root.find(f".//{TEI}recording")
+    assert root.get(XML_LANG) == "en"
+    assert (recording.get("type"), recording.get("dur")) == ("audio", "PT62S")
+    assert recording.find(f"{TEI}media").get("url") == "sample.v1.mp3"
+    assert [w.text for w in root.iter(f"{TEI}w")] == ["Hallo", "Welt"]
+    assert root.find(f".//{TEI}abstract") is None
+
+
+def test_tei_contains_summaries_as_abstracts(tmp_path):
+    root = _write_tei(
+        tmp_path, {"en": "A & B <c>", "de": "Erste Zeile.\nZweite Zeile.", "fr": " "}
     )
 
-
-def _strip_pause_markers(text):
-    return " ".join(re.sub(r"<p\d+>|\[Pause [^\]]*\]", " ", text).split())
-
-
-def test_pause_marker_inside_segment_is_placed_after_preceding_word():
-    seg = _timed_segment("Ich war damals in Berlin.", 0.0, {2: 3.5})
-
-    assert _texts_with_pauses([seg]) == ["Ich war damals <p3> in Berlin."]
-
-
-def test_pause_marker_between_segments_stays_at_end_of_preceding_segment():
-    first = _timed_segment("Ich war damals in Berlin.", 0.0)
-    second = _timed_segment("Ja.", first["end"] + 4.5)
-
-    assert _texts_with_pauses([first, second]) == [
-        "Ich war damals in Berlin. <p4>",
-        "Ja.",
+    abstracts = root.findall(f"{TEI}teiHeader/{TEI}profileDesc/{TEI}abstract")
+    assert [(a.get(XML_LANG), a.find(f"{TEI}p").text) for a in abstracts] == [
+        ("de", "Erste Zeile.\nZweite Zeile."),
+        ("en", "A & B <c>"),
     ]
 
 
-def test_two_pause_markers_in_one_segment_keep_their_order():
-    seg = _timed_segment("Ich war damals in Berlin.", 0.0, {0: 2.5, 2: 3.5})
-
-    texts = _texts_with_pauses([seg], formatter=writers_module._format_pause_marker)
-
-    assert texts == ["Ich [Pause 2,5 s] war damals [Pause 3,5 s] in Berlin."]
-
-
-def test_pause_marker_placed_after_uppercase_sentences():
+def test_staf_exports_place_pause_markers_after_preceding_word(tmp_path, monkeypatch):
+    # Oral-History.Digital convention: "Ich war <p3> bei Maria Mustermann".
+    monkeypatch.setattr(writers_module, "export_to_pdf", lambda *_, **__: b"")
     first = _timed_segment("Er sagte.", 0.0)
-    second = _timed_segment("und dann ging er.", 2.0, {1: 3.0})
+    second = _timed_segment("und dann ging er.", first["end"] + 2.5, {0: 3.5})
     segments = [first, second]
     uppercase_sentences(segments)
-    assert second["text"].startswith("Und") and second["words"][0]["word"] == "und"
 
-    assert _texts_with_pauses(segments)[1] == "Und dann <p3> ging er."
+    _write_staf_exports(tmp_path / "sample", segments)
 
+    def transcripts(suffix):
+        lines = (tmp_path / f"sample{suffix}").read_text(encoding="utf-8").splitlines()
+        return [line.split("\t")[-1] for line in lines]
 
-def test_pause_marker_falls_back_to_segment_end_when_words_are_shifted():
-    # Shape produced by split_long_sentences() after it split "3,5" at its
-    # decimal comma: same number of tokens and words, but shifted by one.
-    # Counting alone would put the marker after "Millionen" instead of "Menschen".
-    seg = _timed_segment("Millionen Menschen in der Stadt, und", 0.0, {1: 3.5})
-    seg["text"] = "5 Millionen Menschen in der Stadt,"
-
-    assert _texts_with_pauses([seg]) == ["5 Millionen Menschen in der Stadt, <p3>"]
-
-
-def test_pause_marker_falls_back_to_segment_end_after_decimal_comma_split():
-    # End-to-end through split_long_sentences(): whatever makes the position
-    # uncertain there (shifted words, or an anchor that the interpolated split
-    # time assigns to the neighbouring segment), the marker must not go inline.
-    text = (
-        "Wir hatten damals 3,5 Millionen Menschen in der Stadt und dann kam der Winter."
-    )
-    seg = _timed_segment(text, 0.0, {5: 3.5})
-    raw_words = _raw_word_segments([seg])
-    segments = list(
-        split_long_sentences(
-            [seg],
-            use_speaker_diarization=True,
-            max_sentence_length=text.index("3,5"),
-        )
-    )
-    assert len(segments) == 2
-
-    texts = _texts_with_pauses(segments, raw_words)
-
-    assert sum(t.count("<p3>") for t in texts) == 1
-    assert all(t.endswith("<p3>") for t in texts if "<p3>" in t)
-    assert [_strip_pause_markers(t) for t in texts] == [s["text"] for s in segments]
-
-
-def test_pause_marker_falls_back_to_segment_end_without_word_list():
-    seg = _timed_segment("Ich war damals in Berlin.", 0.0, {2: 3.5})
-    raw_words = _raw_word_segments([seg])
-    del seg["words"]  # e.g. a segment loaded from an older JSON export
-
-    assert _texts_with_pauses([seg], raw_words) == ["Ich war damals in Berlin. <p3>"]
-
-
-def test_segment_text_is_unchanged_without_pauses():
-    seg = _timed_segment("Ich  war damals ", 0.0)
-
-    assert _texts_with_pauses([seg]) == ["Ich  war damals "]
-
-
-def test_pause_markers_only_move_within_their_segment():
-    segments = [
-        _timed_segment("Ich war damals in Berlin.", 0.0, {2: 3.5}),
-        _timed_segment("Das war schön.", 10.0, {2: 2.5}),
-        _timed_segment("Ja.", 15.0),
+    assert transcripts("_speaker.csv")[1:] == [
+        "Er sagte. <p2>",
+        "Und <p3> dann ging er.",
     ]
-    pauses = writers_module._collect_pauses_per_segment(
-        segments, _raw_word_segments(segments), gap_threshold=2.0
-    )
-
-    texts = _texts_with_pauses(segments)
-
-    for seg, seg_pauses, text in zip(segments, pauses, texts):
-        assert _strip_pause_markers(text) == seg["text"]
-        assert len(re.findall(r"<p\d+>", text)) == len(seg_pauses)
+    assert transcripts("_speaker_nopause.csv")[1:] == ["Er sagte.", "Und dann ging er."]
+    assert transcripts("_speaker_maxqda.txt") == [
+        "Er sagte. [Pause 2,5 s]",
+        "Und [Pause 3,5 s] dann ging er.",
+    ]
 
 
-def test_write_csv_speaker_places_pause_marker_inline(tmp_path, monkeypatch):
-    # Pin the threshold so the result does not depend on the local config.toml.
-    texts_with_pauses = writers_module._segment_texts_with_pause_markers
-    monkeypatch.setattr(
-        writers_module,
-        "_segment_texts_with_pause_markers",
-        lambda *args, **kwargs: texts_with_pauses(*args, **kwargs, gap_threshold=2.0),
-    )
-    segments = [_timed_segment("Ich war damals in Berlin.", 0.0, {2: 3.5})]
-    word_segments = _raw_word_segments(segments)
-    base_path = tmp_path / "sample.v1"
+def test_build_transcript_skips_segments_without_words(caplog):
+    segments = [
+        _timed_segment("Hallo.", 0.0),
+        {"start": 1.0, "end": 2.0, "text": "Tja, ja, ja.", "words": []},
+        _timed_segment("Welt.", 3.0),
+    ]
 
-    for affix, include_pause_markers in (
-        ("_speaker", True),
-        ("_speaker_nopause", False),
-    ):
-        writers_module.write_csv(
-            append_affix(base_path, affix),
-            segments,
-            delimiter="\t",
-            speaker_column=True,
-            write_header=True,
-            word_segments=word_segments,
-            include_pause_markers=include_pause_markers,
+    with caplog.at_level("WARNING"):
+        transcript = writers_module.build_transcript(
+            segments, language="de", model="large-v3"
         )
 
-    speaker_csv = (tmp_path / "sample.v1_speaker.csv").read_text(encoding="utf-8")
-    nopause_csv = (tmp_path / "sample.v1_speaker_nopause.csv").read_text(
-        encoding="utf-8"
-    )
-    assert "\tSPK_A\tIch war damals <p3> in Berlin.\n" in speaker_csv
-    assert "\tSPK_A\tIch war damals in Berlin.\n" in nopause_csv
+    assert [segment.start for segment in transcript.segments] == [0.0, 3.0]
+    assert "00:00:01.000 has no words" in caplog.text
+
+
+def test_write_csv_writes_start_and_text_without_header(tmp_path):
+    writers_module.write_csv(tmp_path / "sample.v1", [_timed_segment("Hallo.", 9.6)])
+
+    content = (tmp_path / "sample.v1.csv").read_text(encoding="utf-8")
+    assert content == "00:00:09.600\tHallo.\n"
+
+
+@pytest.mark.parametrize(
+    "seconds, expected",
+    [(9.6, "00:00:09.600"), (11.2, "00:00:11.200"), (3725.0, "01:02:05.000")],
+)
+def test_format_timestamp_loses_no_millisecond(seconds, expected):
+    assert format_timestamp(seconds)[1] == expected
 
 
 def test_duplicate_speaker_csvs_preserves_multiple_dots(tmp_path):
@@ -946,7 +752,6 @@ def test_send_success_email_includes_full_llm_configuration(monkeypatch):
                 "min_speakers": 1,
                 "max_speakers": 3,
                 "hf_token": None,
-                "pause_marker_threshold": 2.0,
                 "api_key": None,
             },
             "llm_meta": {
@@ -1322,33 +1127,60 @@ def test_write_toc_returns_written_path_on_success(tmp_path):
 @pytest.fixture
 def write_outputs(tmp_path, monkeypatch):
     """Calls write_output_files with a minimal payload and stubbed PDF rendering."""
-    monkeypatch.setattr(
-        writers_module, "_write_pdfa_2a_from_html", lambda *args, **kwargs: None
-    )
+    monkeypatch.setattr(writers_module, "export_to_pdf", lambda *_, **__: b"")
 
-    def _call(llm_output=None):
+    def _call(llm_output=None, segments=None):
         base_path = tmp_path / "bag" / "data" / "transcripts" / "sample"
         base_path.parent.mkdir(parents=True, exist_ok=True)
-        segments = [
-            {"start": 0.0, "end": 2.0, "text": "Erster Satz.", "speaker": "SPK_A"},
-            {"start": 2.0, "end": 4.0, "text": "Zweiter Satz.", "speaker": "SPK_B"},
-        ]
-        word_segments = [
-            {"word": "Erster", "start": 0.0, "end": 0.9, "score": 0.9},
-            {"word": "Satz.", "start": 0.9, "end": 2.0, "score": 0.9},
-            {"word": "Zweiter", "start": 2.0, "end": 3.0, "score": 0.9},
-            {"word": "Satz.", "start": 3.0, "end": 4.0, "score": 0.9},
-        ]
+        if segments is None:
+            segments = [
+                _timed_segment("Erster Satz.", 0.0, speaker="SPK_A"),
+                _timed_segment("Zweiter Satz.", 2.0, speaker="SPK_B"),
+            ]
+        word_segments = [word for segment in segments for word in segment["words"]]
         payload = {"segments": segments, "word_segments": word_segments}
         writers_module.write_output_files(
             base_path=base_path,
             unprocessed_whisperx_output=copy.deepcopy(payload),
             processed_whisperx_output=copy.deepcopy(payload),
             llm_output=llm_output,
+            language="de",
+            model="large-v3",
+            media_filename="sample.mp3",
+            audio_length=4.2,
         )
         return base_path
 
     return _call
+
+
+def test_transcript_json_records_language_and_model(write_outputs):
+    base_path = write_outputs()
+
+    document = json.loads(append_affix(base_path, "", ".json").read_text("utf-8"))
+
+    assert (document["language"], document["model"]) == ("de", "large-v3")
+    assert [s["text"] for s in document["segments"]] == ["Erster Satz.", "Zweiter Satz."]
+
+
+def test_transcript_without_speech_does_not_crash(write_outputs, caplog):
+    with caplog.at_level("WARNING"):
+        base_path = write_outputs(segments=[])
+
+    assert "skipping all staf exports" in caplog.text
+    assert append_affix(base_path, "_unprocessed", ".json").exists()
+    assert not append_affix(base_path, "_speaker", ".csv").exists()
+
+
+@pytest.mark.parametrize("use_summarization", [True, False])
+def test_tei_summaries_follow_the_config(write_outputs, monkeypatch, use_summarization):
+    config = {"llm_meta": {"use_summarization": use_summarization}}
+    monkeypatch.setattr(writers_module, "get_config", lambda: config)
+
+    base_path = write_outputs({"summaries": {"de": "Zusammenfassung."}})
+
+    tei = append_affix(base_path, "", ".tei.xml").read_text(encoding="utf-8")
+    assert ("<p>Zusammenfassung.</p>" in tei) is use_summarization
 
 
 def _read_llm_output(base_path):

@@ -37,7 +37,8 @@ def format_timestamp(seconds, milli_separator="."):
     """
     Convert seconds to hh:mm:ss and hh:mm:ss.ms format and use decimal for precise arithmetic
     """
-    time_in_seconds = Decimal(seconds)
+    # Via str(): Decimal(9.6) is slightly below 9.6 and would lose a millisecond.
+    time_in_seconds = Decimal(str(seconds))
     hours = time_in_seconds // 3600
     remainder = time_in_seconds % 3600
     minutes = remainder // 60

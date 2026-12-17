@@ -226,6 +226,8 @@ def buffer_sentences(segments, use_speaker_diarization=False):
 def uppercase_sentences(custom_segs):
     """
     Turn the first letter of a sentence to uppercase if it needs to be.
+    The segment's first word is uppercased with it, so that text and words
+    agree: exporters that build the text from the words rely on that.
     """
     for i in range(1, len(custom_segs)):
         if not custom_segs[i]["text"] or not custom_segs[i - 1]["text"]:
@@ -233,9 +235,19 @@ def uppercase_sentences(custom_segs):
         if (custom_segs[i - 1]["text"][-1] != ",") and (
             custom_segs[i]["text"][0].islower()
         ):
-            custom_segs[i]["text"] = (
-                custom_segs[i]["text"][0].upper() + custom_segs[i]["text"][1:]
-            )
+            segment = custom_segs[i]
+            text = segment["text"]
+            segment["text"] = text[0].upper() + text[1:]
+            words = segment.get("words")
+            # Only a first word that starts with the uppercased letter is
+            # changed. The word and its list are replaced, not changed in
+            # place: both are shared with the unprocessed WhisperX result.
+            if words and words[0].get("word", "")[:1] == text[0]:
+                word = words[0]["word"]
+                segment["words"] = [
+                    {**words[0], "word": word[0].upper() + word[1:]},
+                    *words[1:],
+                ]
 
 
 def split_long_sentences(
@@ -286,7 +298,8 @@ def split_long_sentences(
                 break
 
             split_index = current_sentence.find(",", max_sentence_length)
-            if split_index == -1:
+            # A comma at the very end leaves nothing to split off.
+            if split_index in (-1, len(current_sentence.rstrip()) - 1):
                 if use_speaker_diarization:
                     yield {
                         "start": current_start,
