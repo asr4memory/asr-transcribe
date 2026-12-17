@@ -139,7 +139,7 @@ The output is a VTT file with chapter markers (H1/H2/H3 levels) that can be used
 
 For every processed file a timestamped bag directory is created under the configured output path. Each bag contains:
 
-- `data/transcripts/`: All transcript formats (TXT, RTF, CSV, VTT, SRT, JSON, ODT, PDF/A, etc.), including speaker CSVs with pause markers and a `_speaker_nopause.csv` variant without pause markers. Most of them are written by the [staf](https://github.com/asr4memory/staf) package, which builds the text from the words: a segment without words is skipped there with a warning in the log.
+- `data/transcripts/`: All transcript formats (TXT, RTF, CSV, VTT, SRT, JSON, ODT, PDF/A, etc.), including speaker CSVs with pause markers, a `_speaker_nopause.csv` variant without pause markers, and `_qualcoder.txt` for linking the transcript to the recording in QualCoder (one line per segment: `[SPEAKER_00] #hh:mm:ss.mmm# text`). Most of them are written by the [staf](https://github.com/asr4memory/staf) package, which builds the text from the words: a segment without words is skipped there with a warning in the log.
 - `data/translations/`: Mirrors the transcript formats but contains the translated text when translation is enabled.
 - `data/content_extraction/`: Language-specific summaries (`_summary_de.txt`, `_summary_en.txt`), tables of contents (`_toc_de.vtt`, `_toc_en.vtt`) and the raw `_llm_output.json`. Summaries and tables of contents carry an AI transparency notice; see `[compliance]`.
 - `data/ohd_import/`: Copies of the speaker CSV exports (with and without pause markers) for downstream ingestion.
@@ -159,7 +159,7 @@ pytest
 - Avoids misinterpreting titles and dates as sentence endings.
 - Merges segments that do not have punctuation with the following segments.
 - Customisable segment splitting: Splits segments longer than specified number of characters at the next comma (default = 120 characters).
-- Pause markers: Inserts `<pN>` pause tags in `_speaker.csv` (and `[Pause N s]` in the MAXQDA variants) when the gap between two words is at least 2 seconds, right after the word that precedes the pause (Oral-History.Digital convention, e.g. `Ich war <p3> bei …`). The threshold is fixed in the [staf](https://github.com/asr4memory/staf) package.
+- Pause markers: Inserts `<pN>` pause tags in `_speaker.csv` and `_qualcoder.txt` (and `[Pause N s]` in the MAXQDA variants) when the gap between two words is at least 2 seconds, right after the word that precedes the pause (Oral-History.Digital convention, e.g. `Ich war <p3> bei …`). The threshold is fixed in the [staf](https://github.com/asr4memory/staf) package.
 - Changes the lowercase letter of the first word of the segment to an uppercase letter (only in cases where the previous segment ends without a comma).
 - Enables word lists for names, special terms or filler words (initial prompt).
 - Embeds the code into an automated input/output folder workflow.
