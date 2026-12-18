@@ -16,7 +16,7 @@ import sys
 import pickle
 import json
 import os
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from llama_cpp import Llama
 from config.app_config import get_config
@@ -26,7 +26,7 @@ config = get_config()
 verbose = config["llm_meta"].get("verbose", False)
 reasoning_log_path = config["llm_meta"].get("reasoning_log", "")
 reasoning_log_max_chars = int(config["llm_meta"].get("reasoning_log_max_chars", 0) or 0)
-run_id = f"{datetime.utcnow().isoformat(timespec='seconds')}Z_{os.getpid()}"
+run_id = f"{datetime.now(UTC).strftime('%Y-%m-%dT%H:%M:%SZ')}_{os.getpid()}"
 
 
 class JSONParsingError(Exception):
@@ -82,7 +82,7 @@ def _log_removed_reasoning(removed: str, kind: str, meta: dict | None = None) ->
     if not reasoning_log_file or removed is None:
         return
     entry = {
-        "ts": datetime.utcnow().isoformat(timespec="seconds") + "Z",
+        "ts": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "run_id": run_id,
         "kind": kind,
         "removed_len": len(removed),
