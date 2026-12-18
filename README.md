@@ -2,16 +2,14 @@
 
 [![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
 
-## 1. Native installation and usage (for CUDA)
+## Installation and usage (for CUDA)
 
 ### Requirements
 
-- Python >= 3.12
+- Python >= 3.13
 - [UV (tested)](https://docs.astral.sh/uv/getting-started/installation/)
 - [ffmpeg](https://www.ffmpeg.org/)
-- [Cairo](https://www.cairographics.org/) (Legacy. Probably not needed anymore)
 - If CUDA is available (depending on you GPU): [CUDA Toolkit](https://developer.nvidia.com/cuda-downloads)
-- [direnv](https://direnv.net/docs/installation.html) --> You need this to fix the "missing libcudnn_ops_infer.so.8_fix" bug, [see details](/help/missing_libcudnn_ops_infer.so.8_fix.md)
 
 
 ### 1. Clone repository
@@ -23,25 +21,23 @@ uv sync
 ```
 
 ### 3. You need to reinstall llama-cpp-python with CUDA support
-The default PyPI wheel is CPU-only. Rebuild from source with CUDA enabled:
+The default PyPI wheel is CPU-only. Rebuild from source with CUDA enabled (`nvcc` from the CUDA Toolkit must be on your `PATH`):
 ```shell
-CMAKE_ARGS="-DGGML_CUDA=on" uv sync --reinstall-package llama-cpp-python
+CMAKE_ARGS="-DGGML_CUDA=on" uv sync --reinstall-package llama-cpp-python --no-cache
 ```
-
-### 4. Usefull shell scripts for troubleshooting
-
-#### 4.1. ["missing libcudnn_ops_infer.so.8_fix" bug](/help/missing_libcudnn_ops_infer.so.8_fix.md)
-
+`--no-cache` is required: without it, uv installs a previously built CPU-only wheel from its cache instead of building, and `CMAKE_ARGS` has no effect. Check that the GPU build is active:
 ```shell
-sh ./help/setup_cudnn.sh
+uv run python -c "import llama_cpp; print(llama_cpp.llama_supports_gpu_offload())"
 ```
-```shell
-direnv allow # direnv needs to be installed and set up.
-```
+It must print `True`.
 
-#### 4.2. "Weights_only" bug (fix probably not needed anymore if using WhisperX =< 3.8.5)
+### 4. Troubleshooting
+
+#### 4.1. NLTK refuses to read `~/nltk_data` ("writable by, or owned by, another account")
+Since nltk 3.10, NLTK only loads data that no other account can write to. With a umask of `0002`, `~/nltk_data` is group-writable, so the WhisperX alignment fails with `Resource 'punkt_tab' not found`. Remove the write bits and download the package again:
 ```shell
-sh ./help/patch_lightning_fabric.sh
+chmod -R go-w ~/nltk_data
+uv run python -m nltk.downloader -f -d ~/nltk_data punkt_tab
 ```
 
 ### 5. Create the configuration file.
@@ -56,49 +52,6 @@ Run the workflow script.
 
 ```shell
 uv run asr_workflow.py
-```
-
-## 2. Alternative: Docker installation (experimental)
-
-Note: Works only with Cuda 13.1 or higher on your system
-
-### Requirements
-
-- Docker, e.g. [Docker Desktop](https://docs.docker.com/desktop/)
-- [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html) 
-
-### 1. Clone repository
-
-### 2. Build Docker image
-
-```shell
-docker compose build
-```
-
-### 3. Set paths in config.toml 
-
-In the config.toml set the container paths for the input and output paths as well as the model paths
-
-```toml
-[system]
-input_path = "/app/data/_input"
-output_path = "/app/data/_output"
-```
-
-```toml
-[llm]
-model_path = "/app/models/your-model.gguf"
-```
-
-The container paths are mapped to actual paths as following:
-- "/app/data/_input" --> "./data/_input"
-- "/app/data/_output" --> "./data/_output"
-- "/app/models" --> ./models
-
-### 4. Run container for single transcription job
-
-```bash
-docker-compose run --rm asr-transcribe
 ```
 
 ## Configuration
@@ -118,7 +71,6 @@ The `config.toml` file is used to configure the application. You can copy the `c
 - **`translation_enabled` / `translation_target_language`**: Toggle Whisper’s translate task and pick the output language (defaults to English). Keep this disabled for pure transcription.
 - **`translation_model`**: When translation is enabled and the configured `model` is not multilingual (e.g., the turbo variants), this fallback model is loaded automatically. By default the workflow uses `large-v3`, which yields the best translation quality.
 - **`use_speaker_diarization`**, **`min_speakers`**, **`max_speakers`**: Control diarization; when enabled you must supply **`hf_token`** so WhisperX can download the diarization model from Hugging Face.
-- **`pause_marker_threshold`**: Minimum gap in seconds before inserting pause markers into speaker-aware exports (e.g., `_speaker.csv`, `_qualcoder.txt`, MAXQDA variants); defaults to 2.0s.
 - **`use_initial_prompt`**, **`initial_prompt`**, **`max_sentence_length`**: Fine-tune segmentation and prompt injection.
 - **`no_repeat_ngram_size`** / **`repetition_penalty`**: Anti-hallucination guards against repetition loops ("äh äh äh…"), applied only to external/fine-tuned models loaded by a filesystem path (ignored for built-in names like `large-v3`). `no_repeat_ngram_size` is the primary guard and **defaults to `10` (on for external models)**: a hard cap that breaks runaway loops while leaving genuine speech untouched and not garbling repeated compounds. `repetition_penalty` is an optional soft penalty, **off by default (`1.0`)** — being an always-on global bias it also suppresses genuine repeated interjections (`äh`/`ähm`), so prefer `no_repeat_ngram_size`. Set `0` / `1.0` to disable.
 
@@ -187,7 +139,7 @@ The output is a VTT file with chapter markers (H1/H2/H3 levels) that can be used
 
 For every processed file a timestamped bag directory is created under the configured output path. Each bag contains:
 
-- `data/transcripts/`: All transcript formats (TXT, RTF, CSV, VTT, SRT, JSON, ODT, PDF/A, etc.), including speaker CSVs with pause markers, a `_speaker_nopause.csv` variant without pause markers, and `_qualcoder.txt` for linking the transcript to the recording in QualCoder (one line per segment: `[SPEAKER_00] #hh:mm:ss.mmm# text`).
+- `data/transcripts/`: All transcript formats (TXT, RTF, CSV, VTT, SRT, JSON, ODT, PDF/A, etc.), including speaker CSVs with pause markers, a `_speaker_nopause.csv` variant without pause markers, and `_qualcoder.txt` for linking the transcript to the recording in QualCoder (one line per segment: `[SPEAKER_00] #hh:mm:ss.mmm# text`). Most of them are written by the [staf](https://github.com/asr4memory/staf) package, which builds the text from the words: a segment without words is skipped there with a warning in the log.
 - `data/translations/`: Mirrors the transcript formats but contains the translated text when translation is enabled.
 - `data/content_extraction/`: Language-specific summaries (`_summary_de.txt`, `_summary_en.txt`), tables of contents (`_toc_de.vtt`, `_toc_en.vtt`) and the raw `_llm_output.json`. Summaries and tables of contents carry an AI transparency notice; see `[compliance]`.
 - `data/ohd_import/`: Copies of the speaker CSV exports (with and without pause markers) for downstream ingestion.
@@ -207,7 +159,7 @@ pytest
 - Avoids misinterpreting titles and dates as sentence endings.
 - Merges segments that do not have punctuation with the following segments.
 - Customisable segment splitting: Splits segments longer than specified number of characters at the next comma (default = 120 characters).
-- Configurable pause markers: Inserts `<pN>` pause tags in speaker-aware exports when word-level gaps exceed `pause_marker_threshold` (default 2s), right after the word that precedes the pause (Oral-History.Digital convention, e.g. `Ich war <p3> bei …`). If that position is uncertain, the tag goes to the end of the segment.
+- Pause markers: Inserts `<pN>` pause tags in `_speaker.csv` and `_qualcoder.txt` (and `[Pause N s]` in the MAXQDA variants) when the gap between two words is at least 2 seconds, right after the word that precedes the pause (Oral-History.Digital convention, e.g. `Ich war <p3> bei …`). The threshold is fixed in the [staf](https://github.com/asr4memory/staf) package.
 - Changes the lowercase letter of the first word of the segment to an uppercase letter (only in cases where the previous segment ends without a comma).
 - Enables word lists for names, special terms or filler words (initial prompt).
 - Embeds the code into an automated input/output folder workflow.

@@ -167,12 +167,20 @@ def write_primary_outputs(
     result: Dict[str, Any],
     processed: Dict[str, Any],
     llm_output: Dict[str, Any],
+    language: str,
+    model_name: str,
+    media_filename: str,
+    audio_length: float,
 ) -> None:
     write_output_files(
         base_path=layout.output_base_path,
         unprocessed_whisperx_output=result,
         processed_whisperx_output=processed,
         llm_output=llm_output,
+        language=language,
+        model=model_name,
+        media_filename=media_filename,
+        audio_length=audio_length,
     )
 
 
@@ -181,6 +189,10 @@ def write_translation_outputs_if_any(
     layout: OutputLayout,
     translation_payload: Optional[Dict[str, Any]],
     translation_processed: Optional[Dict[str, Any]],
+    language: str,
+    model_name: str,
+    media_filename: str,
+    audio_length: float,
 ) -> None:
     if not translation_payload:
         return
@@ -200,6 +212,10 @@ def write_translation_outputs_if_any(
         base_path=translation_base_path,
         unprocessed_whisperx_output=translation_unprocessed,
         processed_whisperx_output=translation_processed,
+        language=language,
+        model=model_name,
+        media_filename=media_filename,
+        audio_length=audio_length,
     )
 
 
@@ -272,12 +288,20 @@ def process_file(filepath: Path, output_directory: Path):
             result=result,
             processed=processed_whisperx_output,
             llm_output=llm_output,
+            language=language_meta.output_language,
+            model_name=model_name,
+            media_filename=filename,
+            audio_length=audio_length,
         )
 
         write_translation_outputs_if_any(
             layout=layout,
             translation_payload=translation_payload,
             translation_processed=translation_processed_output,
+            language=language_meta.target_language,
+            model_name=model_name,
+            media_filename=filename,
+            audio_length=audio_length,
         )
 
         duplicate_speaker_csvs_to_ohd_import(layout)

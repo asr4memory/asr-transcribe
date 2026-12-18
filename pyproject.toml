@@ -2,19 +2,15 @@
 name = "asr-transcribe"
 version = "1.6.0"
 description = "Add your description here"
-requires-python = ">=3.12"
+requires-python = ">=3.13"
 dependencies = [
     "colorlog==6.8.2",
-    "ctranslate2==4.5.0",
-    "jinja2==3.1.4",
+    "ctranslate2==4.9.3",
     "llama-cpp-python>=0.3.20",
-    "pycairo>=1.29.0",
-    "pyexcel-ods3==0.6.1",
     "pytest==8.3.3",
+    "staf[pdf]==0.3.0",
     "toml==0.10.2",
-    "weasyprint==68.0",
-    "whisperx==3.8.5",
-    "xhtml2pdf==0.2.16",
+    "whisperx==3.8.6",
 ]
 
 [tool.ruff.lint]

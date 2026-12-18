@@ -15,7 +15,6 @@ _input
 _output
 .env
 data
-.direnv
 .cla*
 .pytest_cache
 
